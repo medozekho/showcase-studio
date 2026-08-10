@@ -122,4 +122,23 @@ export const api = {
 
   allocateCreditsToWorker: (workerId, amount) =>
     supabase.rpc('allocate_credits_to_worker', { p_worker_id: workerId, p_amount: amount }),
+
+  // ---- Real image upload (Supabase Storage) ----
+  async uploadImage(userId, file) {
+    const ext = file.name.split('.').pop();
+    const path = `${userId}/${crypto.randomUUID()}.${ext}`;
+    const { error } = await supabase.storage.from('showcase-images').upload(path, file);
+    if (error) throw error;
+    const { data } = supabase.storage.from('showcase-images').getPublicUrl(path);
+    return data.publicUrl;
+  },
+
+  // ---- Session persistence: check if a Supabase session already exists
+  // (e.g. after a page refresh) instead of always starting at Login ----
+  async getExistingSession() {
+    const { data } = await supabase.auth.getSession();
+    if (!data.session) return null;
+    const profile = await this.getMyProfile();
+    return { user: data.session.user, profile };
+  },
 }
