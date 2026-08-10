@@ -1,5 +1,6 @@
-import { useState, useRef, useCallback } from "react";
+import { useState, useRef, useCallback, useEffect } from "react";
 import { api } from "./supabaseClient";
+import { processSkinRecording } from "./skinPipeline";
 
 function useTilt() {
   const ref = useRef(null);
@@ -149,8 +150,31 @@ function LoginScreen({ onLogin, onGoInvite }) {
   );
 }
 
-function InviteScreen({ onDone }) {
+function InviteScreen({ token, onDone }) {
   const [used, setUsed] = useState(false);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [displayName, setDisplayName] = useState("");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  const handleCreate = async () => {
+    if (!token) {
+      setError("No invite link detected — open this page using the actual invite link.");
+      return;
+    }
+    setError("");
+    setLoading(true);
+    try {
+      await api.redeemInvite(token, email, password, displayName);
+      setUsed(true);
+    } catch (err) {
+      setError(err.message || "Could not create account");
+    } finally {
+      setLoading(false);
+    }
+  };
+
   return (
     <div className="flex h-full flex-col items-center justify-center px-6">
       {!used ? (
@@ -158,9 +182,13 @@ function InviteScreen({ onDone }) {
           <h2 className="mb-1 text-base font-semibold text-white">Set up your account</h2>
           <p className="mb-6 text-center text-xs text-white/50">This invite link was generated for you and can only be used once.</p>
           <div className="w-full space-y-3">
-            <input placeholder="Choose a username" className="w-full rounded-2xl border border-white/25 bg-white/10 backdrop-blur-md px-4 py-3 text-sm text-white placeholder-white/40 outline-none" />
-            <input placeholder="Choose a password" type="password" className="w-full rounded-2xl border border-white/25 bg-white/10 backdrop-blur-md px-4 py-3 text-sm text-white placeholder-white/40 outline-none" />
-            <button onClick={() => setUsed(true)} className="w-full rounded-2xl bg-white/20 border border-white/30 py-3 text-sm font-semibold text-white active:scale-[0.98] transition-transform">Create account</button>
+            <input placeholder="Your name" value={displayName} onChange={(e) => setDisplayName(e.target.value)} className="w-full rounded-2xl border border-white/25 bg-white/10 backdrop-blur-md px-4 py-3 text-sm text-white placeholder-white/40 outline-none" />
+            <input placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} className="w-full rounded-2xl border border-white/25 bg-white/10 backdrop-blur-md px-4 py-3 text-sm text-white placeholder-white/40 outline-none" />
+            <input placeholder="Choose a password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} className="w-full rounded-2xl border border-white/25 bg-white/10 backdrop-blur-md px-4 py-3 text-sm text-white placeholder-white/40 outline-none" />
+            {error && <p className="text-center text-xs text-red-300">{error}</p>}
+            <button onClick={handleCreate} disabled={loading} className="w-full rounded-2xl bg-white/20 border border-white/30 py-3 text-sm font-semibold text-white active:scale-[0.98] transition-transform disabled:opacity-50">
+              {loading ? "Creating..." : "Create account"}
+            </button>
           </div>
         </>
       ) : (
@@ -168,7 +196,7 @@ function InviteScreen({ onDone }) {
           <div className="mb-3 text-3xl">&#10003;</div>
           <p className="text-sm text-white/80">Account created.</p>
           <p className="mt-1 text-xs text-white/50">This invite link has now expired.</p>
-          <button onClick={onDone} className="mt-6 rounded-2xl bg-white/20 border border-white/30 px-6 py-2.5 text-sm font-semibold text-white">Continue to dashboard</button>
+          <button onClick={onDone} className="mt-6 rounded-2xl bg-white/20 border border-white/30 px-6 py-2.5 text-sm font-semibold text-white">Continue to login</button>
         </div>
       )}
     </div>
@@ -413,7 +441,9 @@ function SkinTierSection({ tiers, setTiers, onOpenTier }) {
               </div>
               <div className="mt-2 grid grid-cols-6 gap-1">
                 {tier.skins.slice(0, 6).map((s, si) => (
-                  <div key={si} className="aspect-[3/4] rounded-md bg-white/10 border border-white/15" />
+                  <div key={si} className="aspect-[3/4] overflow-hidden rounded-md bg-white/10 border border-white/15">
+                    {s.imageUrl && <img src={s.imageUrl} alt={s.hero} className="h-full w-full object-cover" />}
+                  </div>
                 ))}
               </div>
             </GlassCard>
@@ -432,13 +462,14 @@ function TierDetailScreen({ tier, onBack, onRemoveSkin }) {
       <div className="grid grid-cols-3 gap-2 px-5">
         {tier.skins.map((s, i) => (
           <div key={i} className="relative aspect-[3/4] overflow-hidden rounded-xl bg-white/10 border border-white/20">
+            {s.imageUrl && <img src={s.imageUrl} alt={s.hero} className="h-full w-full object-cover" />}
             <button
               onClick={() => onRemoveSkin(tier.id, i)}
               className="absolute right-1 top-1 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-black/40 text-[10px] text-white"
             >
               &#10005;
             </button>
-            <div className="absolute bottom-1 left-1 text-[8px] text-white/70">{s.hero}</div>
+            <div className="absolute bottom-1 left-1 text-[8px] text-white/70 bg-black/40 px-1 rounded">{s.hero}</div>
           </div>
         ))}
       </div>
@@ -446,11 +477,37 @@ function TierDetailScreen({ tier, onBack, onRemoveSkin }) {
   );
 }
 
-function Slot({ label, filled, onToggle, className = "" }) {
+function Slot({ label, imageUrl, onUpload, className = "", userId }) {
+  const fileInputRef = useRef(null);
+  const [uploading, setUploading] = useState(false);
+
+  const handleFileChange = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file || !userId) return;
+    setUploading(true);
+    try {
+      const url = await api.uploadImage(userId, file);
+      onUpload(url);
+    } catch (err) {
+      alert("Upload failed: " + err.message);
+    } finally {
+      setUploading(false);
+    }
+  };
+
   return (
-    <GlassCard onTap={onToggle} className={className}>
-      {filled ? (
-        <div className="flex h-full w-full items-center justify-center text-[10px] text-white/80">{label} &#10003;</div>
+    <GlassCard onTap={() => fileInputRef.current?.click()} className={className}>
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handleFileChange}
+        className="hidden"
+      />
+      {uploading ? (
+        <div className="flex h-full w-full items-center justify-center text-[10px] text-white/60">Uploading...</div>
+      ) : imageUrl ? (
+        <img src={imageUrl} alt={label} className="h-full w-full object-cover" />
       ) : (
         <Placeholder label={label} />
       )}
@@ -459,23 +516,38 @@ function Slot({ label, filled, onToggle, className = "" }) {
 }
 
 function makeTiers() {
-  const names = ["Legendary", "Epic", "Collector", "Normal"];
-  return names.map((n, i) => ({
-    id: n,
-    name: n,
-    skins: Array.from({ length: 4 + i }).map((_, k) => ({ hero: `Hero ${k + 1}` })),
-  }));
+  return []; // starts empty now — real tiers come from processSkinRecording()
 }
 
-function EditorScreen({ credits, onExport }) {
-  const [slots, setSlots] = useState({});
-  const toggle = (key) => setSlots((s) => ({ ...s, [key]: !s[key] }));
+function EditorScreen({ credits, userId, onExportComplete }) {
+  const [slots, setSlots] = useState({}); // stores image URLs, not booleans
+  const setSlotImage = (key, url) => setSlots((s) => ({ ...s, [key]: url }));
   const [skinsUploaded, setSkinsUploaded] = useState(false);
   const [tiers, setTiers] = useState(makeTiers());
   const [openTier, setOpenTier] = useState(null);
+  const videoInputRef = useRef(null);
+  const [pipelineProgress, setPipelineProgress] = useState(null); // { fraction, message } or null
+  const [showExport, setShowExport] = useState(false);
 
   const effectTiles = Array.from({ length: 8 });
   const heroCards = ["Gusion", "Roger", "Brody"];
+
+  const handleVideoChange = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file || !userId) return;
+    setSkinsUploaded(true);
+    setPipelineProgress({ fraction: 0, message: "Starting..." });
+    try {
+      const result = await processSkinRecording(file, userId, (fraction, message) =>
+        setPipelineProgress({ fraction, message })
+      );
+      setTiers(result);
+    } catch (err) {
+      alert("Couldn't process the recording: " + err.message);
+    } finally {
+      setPipelineProgress(null);
+    }
+  };
 
   if (openTier) {
     const live = tiers.find((t) => t.id === openTier.id) || openTier;
@@ -490,6 +562,18 @@ function EditorScreen({ credits, onExport }) {
     );
   }
 
+  if (showExport) {
+    return (
+      <ExportScreen
+        slots={slots}
+        tiers={tiers}
+        credits={credits}
+        onBack={() => setShowExport(false)}
+        onExported={onExportComplete}
+      />
+    );
+  }
+
   return (
     <div className="h-full overflow-y-auto px-4 pb-10 pt-5">
       <div className="mb-4 flex items-center justify-between">
@@ -497,41 +581,205 @@ function EditorScreen({ credits, onExport }) {
         <span className="rounded-full border border-white/25 bg-white/10 px-2 py-1 text-[10px] text-white/60">{credits} credits</span>
       </div>
 
-      <Slot label="Profile banner + header" filled={slots.header} onToggle={() => toggle("header")} className="h-28 w-full" />
+      <Slot label="Profile banner + header" imageUrl={slots.header} onUpload={(url) => setSlotImage("header", url)} userId={userId} className="h-28 w-full" />
 
       <div className="mt-3 grid grid-cols-3 gap-3">
-        <Slot label="Skin collection rank" filled={slots.collectionRank} onToggle={() => toggle("collectionRank")} className="col-span-1 h-40" />
+        <Slot label="Skin collection rank" imageUrl={slots.collectionRank} onUpload={(url) => setSlotImage("collectionRank", url)} userId={userId} className="col-span-1 h-40" />
         <div className="col-span-2 grid grid-cols-4 gap-2">
           {effectTiles.map((_, i) => (
-            <Slot key={i} label={`FX ${i + 1}`} filled={slots[`fx${i}`]} onToggle={() => toggle(`fx${i}`)} className="h-[74px]" />
+            <Slot key={i} label={`FX ${i + 1}`} imageUrl={slots[`fx${i}`]} onUpload={(url) => setSlotImage(`fx${i}`, url)} userId={userId} className="h-[74px]" />
           ))}
         </div>
       </div>
 
       <div className="mt-3 grid grid-cols-3 gap-3">
         {heroCards.map((h) => (
-          <Slot key={h} label={h} filled={slots[`hero_${h}`]} onToggle={() => toggle(`hero_${h}`)} className="h-24" />
+          <Slot key={h} label={h} imageUrl={slots[`hero_${h}`]} onUpload={(url) => setSlotImage(`hero_${h}`, url)} userId={userId} className="h-24" />
         ))}
       </div>
 
-      <Slot label="Bonus stat bar" filled={slots.statbar} onToggle={() => toggle("statbar")} className="mt-3 h-9 w-full" />
+      <Slot label="Bonus stat bar" imageUrl={slots.statbar} onUpload={(url) => setSlotImage("statbar", url)} userId={userId} className="mt-3 h-9 w-full" />
 
       {!skinsUploaded ? (
-        <GlassCard onTap={() => setSkinsUploaded(true)} className="mt-5 flex h-28 flex-col items-center justify-center gap-1">
+        <GlassCard onTap={() => videoInputRef.current?.click()} className="mt-5 flex h-28 flex-col items-center justify-center gap-1">
+          <input ref={videoInputRef} type="file" accept="video/*" onChange={handleVideoChange} className="hidden" />
           <div className="text-xl">&#127909;</div>
           <p className="px-6 text-center text-[11px] text-white/50">Upload your skin collection screen recording here</p>
         </GlassCard>
+      ) : pipelineProgress ? (
+        <div className="mt-5 rounded-2xl border border-white/20 bg-white/10 p-4">
+          <p className="mb-2 text-center text-[11px] text-white/70">{pipelineProgress.message}</p>
+          <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
+            <div
+              className="h-full bg-white/60 transition-all"
+              style={{ width: `${Math.round(pipelineProgress.fraction * 100)}%` }}
+            />
+          </div>
+          <p className="mt-1 text-center text-[10px] text-white/40">This runs right in your browser — can take a couple of minutes for longer recordings.</p>
+        </div>
       ) : (
         <SkinTierSection tiers={tiers} setTiers={setTiers} onOpenTier={setOpenTier} />
       )}
 
       <button
-        onClick={onExport}
+        onClick={() => setShowExport(true)}
         disabled={credits <= 0}
         className="mt-6 w-full rounded-2xl bg-white/20 border border-white/30 py-3.5 text-sm font-semibold text-white active:scale-[0.98] transition-transform disabled:opacity-30"
       >
         {credits > 0 ? "Export showcase (-1 credit)" : "No credits - buy more to export"}
       </button>
+    </div>
+  );
+}
+
+function ExportScreen({ slots, tiers, credits, onBack, onExported }) {
+  const canvasRef = useRef(null);
+  const [finalImageUrl, setFinalImageUrl] = useState(null);
+  const [rendering, setRendering] = useState(true);
+  const [charged, setCharged] = useState(false);
+
+  useEffect(() => {
+    const render = async () => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 900;
+      canvas.height = 1600;
+      const ctx = canvas.getContext("2d");
+
+      // Background
+      const bgGrad = ctx.createLinearGradient(0, 0, 0, canvas.height);
+      bgGrad.addColorStop(0, "#1a1440");
+      bgGrad.addColorStop(1, "#0a2440");
+      ctx.fillStyle = bgGrad;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      const loadImg = (url) =>
+        new Promise((resolve) => {
+          if (!url) return resolve(null);
+          const img = new Image();
+          img.crossOrigin = "anonymous";
+          img.onload = () => resolve(img);
+          img.onerror = () => resolve(null);
+          img.src = url;
+        });
+
+      const drawSlot = async (url, x, y, w, h, label) => {
+        const img = await loadImg(url);
+        ctx.fillStyle = "rgba(255,255,255,0.08)";
+        ctx.fillRect(x, y, w, h);
+        if (img) {
+          ctx.drawImage(img, x, y, w, h);
+        } else {
+          ctx.fillStyle = "rgba(255,255,255,0.35)";
+          ctx.font = "20px sans-serif";
+          ctx.textAlign = "center";
+          ctx.fillText(label, x + w / 2, y + h / 2);
+        }
+        ctx.strokeStyle = "rgba(255,255,255,0.15)";
+        ctx.strokeRect(x, y, w, h);
+      };
+
+      let y = 30;
+      await drawSlot(slots.header, 30, y, canvas.width - 60, 220, "Profile");
+      y += 240;
+
+      await drawSlot(slots.collectionRank, 30, y, 260, 300, "Rank");
+      const fxKeys = Array.from({ length: 8 }).map((_, i) => `fx${i}`);
+      const fxColW = (canvas.width - 60 - 260 - 20) / 4;
+      for (let i = 0; i < 8; i++) {
+        const col = i % 4, row = Math.floor(i / 4);
+        await drawSlot(
+          slots[fxKeys[i]],
+          30 + 260 + 20 + col * (fxColW + 8),
+          y + row * 145,
+          fxColW,
+          138,
+          `FX${i + 1}`
+        );
+      }
+      y += 320;
+
+      const heroKeys = ["hero_Gusion", "hero_Roger", "hero_Brody"];
+      const heroColW = (canvas.width - 60 - 2 * 12) / 3;
+      for (let i = 0; i < 3; i++) {
+        await drawSlot(slots[heroKeys[i]], 30 + i * (heroColW + 12), y, heroColW, 150, ["Gusion","Roger","Brody"][i]);
+      }
+      y += 170;
+
+      await drawSlot(slots.statbar, 30, y, canvas.width - 60, 50, "Stats");
+      y += 80;
+
+      // Skin tiers
+      for (const tier of tiers) {
+        ctx.fillStyle = "rgba(255,255,255,0.9)";
+        ctx.font = "bold 26px sans-serif";
+        ctx.textAlign = "left";
+        ctx.fillText(`${tier.name} (${tier.skins.length})`, 30, y + 24);
+        y += 40;
+
+        const cols = 5;
+        const cellW = (canvas.width - 60 - (cols - 1) * 8) / cols;
+        const cellH = cellW * 1.33;
+        for (let i = 0; i < tier.skins.length; i++) {
+          const col = i % cols, row = Math.floor(i / cols);
+          const img = await loadImg(tier.skins[i].imageUrl);
+          const x = 30 + col * (cellW + 8);
+          const yy = y + row * (cellH + 8);
+          ctx.fillStyle = "rgba(255,255,255,0.08)";
+          ctx.fillRect(x, yy, cellW, cellH);
+          if (img) ctx.drawImage(img, x, yy, cellW, cellH);
+        }
+        y += Math.ceil(tier.skins.length / cols) * (cellH + 8) + 20;
+      }
+
+      const dataUrl = canvas.toDataURL("image/png");
+      setFinalImageUrl(dataUrl);
+      setRendering(false);
+      canvasRef.current = canvas;
+    };
+    render();
+  }, [slots, tiers]);
+
+  const handleConfirmExport = async () => {
+    if (charged) return;
+    const { data: ok } = await api.deductCredit((await api.getMyProfile())?.id);
+    if (!ok) {
+      alert("No credits left.");
+      return;
+    }
+    setCharged(true);
+    onExported?.();
+  };
+
+  return (
+    <div className="h-full overflow-y-auto pb-8">
+      <TopBar title="Export" onBack={onBack} />
+      <div className="px-5">
+        {rendering ? (
+          <p className="text-center text-xs text-white/50">Composing your showcase...</p>
+        ) : (
+          <>
+            <div className="overflow-hidden rounded-2xl border border-white/20">
+              <img src={finalImageUrl} alt="Showcase preview" className="w-full" />
+            </div>
+            {!charged ? (
+              <button
+                onClick={handleConfirmExport}
+                className="mt-4 w-full rounded-2xl bg-white/20 border border-white/30 py-3 text-sm font-semibold text-white"
+              >
+                Confirm export (-1 credit)
+              </button>
+            ) : (
+              <a
+                href={finalImageUrl}
+                download="showcase.png"
+                className="mt-4 block w-full rounded-2xl bg-white/20 border border-white/30 py-3 text-center text-sm font-semibold text-white"
+              >
+                Download image
+              </a>
+            )}
+          </>
+        )}
+      </div>
     </div>
   );
 }
@@ -625,29 +873,71 @@ function AdminScreen() {
 }
 
 function App() {
-  const [screen, setScreen] = useState("login");
-  const [credits, setCredits] = useState(7);
+  // Start on a loading screen instead of assuming "login" — we need to
+  // check for an existing session and for an /invite/<token> URL first.
+  const [screen, setScreen] = useState("loading");
+  const [credits, setCredits] = useState(0);
   const [selectedPlan, setSelectedPlan] = useState(null);
+  const [profile, setProfile] = useState(null); // real profile row: { id, role, credits, ... }
+  const [inviteToken, setInviteToken] = useState(null);
 
-  // REAL SESSION STATE — replaces the mock version. appSessionToken is what
-  // gets sent to checkSession() on every protected page load (see
-  // supabaseClient.js). In a fuller build you'd also persist this to
-  // sessionStorage/cookies and re-check it on app load, not just after login.
-  const [session, setSession] = useState(null); // { supabaseSession, appSessionToken }
+  // ---- On first load: check the URL for an invite link, and check for an
+  // existing Supabase session so refreshing the page doesn't force a
+  // re-login every time. ----
+  useEffect(() => {
+    const path = window.location.pathname;
+    const match = path.match(/^\/invite\/([a-zA-Z0-9]+)/);
+    if (match) {
+      setInviteToken(match[1]);
+      setScreen("invite");
+      return;
+    }
 
-  const handleLogin = (result) => {
-    setSession(result);
+    (async () => {
+      const existing = await api.getExistingSession();
+      if (existing && existing.profile) {
+        setProfile(existing.profile);
+        setCredits(existing.profile.credits ?? 0);
+        setScreen("dashboard");
+      } else {
+        setScreen("login");
+      }
+    })();
+  }, []);
+
+  const handleLogin = async (result) => {
+    const myProfile = await api.getMyProfile();
+    setProfile(myProfile);
+    setCredits(myProfile?.credits ?? 0);
     setScreen("dashboard");
-    // TODO: fetch real credits here, e.g.
-    // supabase.from('profiles').select('credits').eq('id', result.supabaseSession.user.id).single()
   };
+
+  const handleExportComplete = () => {
+    // The credit was already deducted inside ExportScreen — just refresh
+    // the displayed balance here so Dashboard shows the right number.
+    setCredits((c) => Math.max(0, c - 1));
+  };
+
+  const isOwner = profile?.role === "owner";
 
   const nav = [
     { id: "dashboard", label: "Home" },
     { id: "editor", label: "Editor" },
-    { id: "admin", label: "Admin" },
+    ...(isOwner ? [{ id: "admin", label: "Admin" }] : []), // Admin tab now only
+                                                             // shows for the real
+                                                             // owner role, not
+                                                             // everyone
   ];
   const showTabs = ["dashboard", "editor", "admin"].includes(screen);
+
+  if (screen === "loading") {
+    return (
+      <div className="relative flex min-h-screen w-full items-center justify-center p-6">
+        <Bg />
+        <p className="text-sm text-white/50">Loading...</p>
+      </div>
+    );
+  }
 
   return (
     <div className="relative flex min-h-screen w-full items-center justify-center p-6">
@@ -655,7 +945,15 @@ function App() {
       <div className="relative flex h-[820px] w-[400px] flex-col overflow-hidden rounded-[2.2rem] border border-white/20 bg-white/5 backdrop-blur-2xl shadow-2xl">
         <div className="flex-1 overflow-hidden">
           {screen === "login" && <LoginScreen onLogin={handleLogin} onGoInvite={() => setScreen("invite")} />}
-          {screen === "invite" && <InviteScreen onDone={() => setScreen("dashboard")} />}
+          {screen === "invite" && (
+            <InviteScreen
+              token={inviteToken}
+              onDone={() => {
+                window.history.replaceState({}, "", "/"); // clear the /invite/... URL
+                setScreen("login");
+              }}
+            />
+          )}
           {screen === "dashboard" && (
             <DashboardScreen
               credits={credits}
@@ -672,9 +970,9 @@ function App() {
           )}
           {screen === "workers" && <WorkersScreen onBack={() => setScreen("dashboard")} />}
           {screen === "editor" && (
-            <EditorScreen credits={credits} onExport={() => setCredits((c) => Math.max(0, c - 1))} />
+            <EditorScreen credits={credits} userId={profile?.id} onExportComplete={handleExportComplete} />
           )}
-          {screen === "admin" && <AdminScreen />}
+          {screen === "admin" && isOwner && <AdminScreen />}
         </div>
 
         {showTabs && (
